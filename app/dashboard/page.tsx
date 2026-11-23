@@ -393,6 +393,8 @@ function DashboardContent() {
   >([]);
   const [selectedReturnGroupId, setSelectedReturnGroupId] = useState<string | null>(null);
 const [selectedBookings, setSelectedBookings] = useState<string[]>([]);
+const [invoiceByBooking, setInvoiceByBooking] = useState<Record<string, { id: string; number: string; status: string }>>({});
+const [invoiceStatusError, setInvoiceStatusError] = useState("");
 
 const [showPassengerNames, setShowPassengerNames] =
   useState(true);
@@ -432,6 +434,32 @@ const [showPassengerNames, setShowPassengerNames] =
       if (error) throw error;
 
       setBookings((data as BookingRow[]) ?? []);
+      setInvoiceStatusError("");
+      const { data: invoiceDocs, error: invoiceError } = await supabase
+        .from("billing_documents")
+        .select("id,document_number,status")
+        .eq("document_type", "invoice")
+        .in("status", ["created", "sent"])
+        .limit(5000);
+      if (invoiceError || (invoiceDocs?.length ?? 0) >= 1000) {
+        setInvoiceByBooking({});
+        setInvoiceStatusError(`Invoice status is unavailable or exceeds one page: ${invoiceError?.message || "open Billing for the full record"}. Do not issue invoices until this is resolved.`);
+      } else if (invoiceDocs?.length) {
+        const { data: invoiceLines, error: linesError } = await supabase
+          .from("billing_document_bookings")
+          .select("document_id,booking_id")
+          .in("document_id", invoiceDocs.map(doc => doc.id));
+        if (linesError || (invoiceLines?.length ?? 0) >= 1000) {
+          setInvoiceByBooking({});
+          setInvoiceStatusError(`Invoice journeys could not be fully loaded: ${linesError?.message || "more than one page"}. Do not issue invoices until this is resolved.`);
+        } else {
+          const documents = new Map(invoiceDocs.map(doc => [doc.id, doc]));
+          setInvoiceByBooking(Object.fromEntries((invoiceLines || []).flatMap(line => {
+            const doc = documents.get(line.document_id);
+            return doc ? [[line.booking_id, { id: doc.id, number: doc.document_number, status: doc.status }]] : [];
+          })));
+        }
+      } else setInvoiceByBooking({});
       const summaries = await supabase.rpc("get_booking_quote_summaries");
       if (!summaries.error) setQuoteSummaries(summaries.data || []);
       else setErrorMessage("Bookings loaded, but customer quote responses could not be refreshed. Please refresh before handling an accepted quote.");
@@ -982,6 +1010,7 @@ const unpaidTotal = useMemo(() => {
   () => bookings.filter((b) => selectedBookings.includes(b.id)),
   [bookings, selectedBookings]
 );
+const selectedInvoiced = selectedBookings.map(id => invoiceByBooking[id]).filter(Boolean);
 
 const selectedTotal = useMemo(
   () =>
@@ -1543,6 +1572,7 @@ function toggleBookingSelection(id: string) {
     const distanceMiles = pickNumber(booking, ["distance_miles"]);
     const isBusy = busyId === booking.id;
     const isSelected = selectedBookings.includes(booking.id);
+    const existingInvoice = invoiceByBooking[booking.id];
     const cardMode = forceExpanded ? "full" : cardModes[booking.id] ?? "compact";
     const compact = cardMode === "compact";
     const expanded = cardMode === "full";
@@ -1618,6 +1648,11 @@ function toggleBookingSelection(id: string) {
               })()
         }`}
       >
+        {existingInvoice && <Link
+          href={`/receipt-multi?document_id=${existingInvoice.id}&type=invoice`}
+          onClick={event => event.stopPropagation()}
+          className="mb-3 inline-block rounded bg-indigo-100 px-3 py-1 text-sm font-bold text-indigo-900 underline"
+        >{existingInvoice.status === "sent" ? "INVOICED" : "INVOICE CREATED"}: {existingInvoice.number}</Link>}
         {showCancellationAcknowledgement && (
           <p className={`mb-3 rounded-xl px-3 py-2 text-sm font-semibold ${cancellationAcknowledgedAt
             ? "bg-green-50 text-green-800"
@@ -2366,6 +2401,10 @@ ${vehicle || "To be confirmed"}${returnNote}`;
     <div className="text-sm text-slate-600">
       Total value: £{selectedTotal.toFixed(2)}
     </div>
+    {selectedInvoiced.length > 0 && <p role="alert" className="mt-2 rounded bg-red-100 p-2 font-semibold text-red-800">
+      {selectedInvoiced.length} selected journey{selectedInvoiced.length === 1 ? " is" : "s are"} already on an invoice, including {selectedInvoiced[0].number}. Open the existing invoice or remove those journeys from the selection.
+    </p>}
+    {invoiceStatusError && <p role="alert" className="mt-2 rounded bg-red-100 p-2 font-semibold text-red-800">{invoiceStatusError}</p>}
 
     <div className="mt-3 flex flex-wrap gap-2">
 
@@ -2389,6 +2428,7 @@ ${vehicle || "To be confirmed"}${returnNote}`;
 
 <button
   onClick={() => {
+    if (selectedInvoiced.length > 0) return;
     const ids = selectedBookings.join(",");
 
     window.location.href =
@@ -2396,6 +2436,7 @@ ${vehicle || "To be confirmed"}${returnNote}`;
       `&type=invoice` +
       `&showPassengers=${showPassengerNames}`;
   }}
+  disabled={selectedInvoiced.length > 0 || Boolean(invoiceStatusError)}
   className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white"
 >
   Generate Invoice
@@ -2406,6 +2447,7 @@ ${vehicle || "To be confirmed"}${returnNote}`;
     const ids = selectedBookings.join(",");
     window.location.href = `/receipt-multi?ids=${ids}&type=receipt`;
   }}
+  disabled={selectedRows.some(row => String(row.payment_status).toLowerCase() !== "paid")}
   className="rounded-xl bg-green-600 px-4 py-2 text-sm font-medium text-white"
 >
   Generate Receipt

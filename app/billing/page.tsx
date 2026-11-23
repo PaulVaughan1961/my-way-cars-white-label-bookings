@@ -16,23 +16,16 @@ type BillingDocument = {
   total_amount: number;
   sent_at: string | null;
   paid_at: string | null;
+  document_snapshot: { bill_to_name?: string } | null;
+  supersedes_document_id: string | null;
 };
 
 type DocumentBooking = {
   document_id: string;
   booking_id: string;
   line_position: number;
-};
-
-type Booking = {
-  id: string;
-  passenger_name: string | null;
-  pickup_datetime: string | null;
-  pickup_address: string | null;
-  dropoff_address: string | null;
-  fare: number | string | null;
-  status: string | null;
-  payment_status: string | null;
+  line_amount: number;
+  booking_snapshot: { account_name?: string; passenger_name?: string; pickup_datetime?: string; pickup_address?: string; dropoff_address?: string } | null;
 };
 
 type Filter =
@@ -41,15 +34,17 @@ type Filter =
   | "sent"
   | "unpaid"
   | "paid"
-  | "receipts-needed";
+  | "receipts-needed"
+  | "history";
 
 export default function BillingPage() {
   const [documents, setDocuments] = useState<BillingDocument[]>([]);
   const [links, setLinks] = useState<DocumentBooking[]>([]);
-  const [paidBookings, setPaidBookings] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState("");
 
   useEffect(() => {
     async function load() {
@@ -57,38 +52,26 @@ export default function BillingPage() {
       setError("");
 
       try {
-        const [
-          { data: documentData, error: documentError },
-          { data: linkData, error: linkError },
-          { data: bookingData, error: bookingError },
-        ] = await Promise.all([
-          supabase
-            .from("billing_documents")
-            .select(
-              "id, document_type, document_number, status, payment_status, issue_date, total_amount, sent_at, paid_at"
-            )
-            .order("created_at", { ascending: false }),
-
-          supabase
-            .from("billing_document_bookings")
-            .select("document_id, booking_id, line_position"),
-
-          supabase
-            .from("bookings")
-            .select(
-              "id, passenger_name, pickup_datetime, pickup_address, dropoff_address, fare, status, payment_status"
-            )
-            .eq("payment_status", "Paid")
-            .order("pickup_datetime", { ascending: false }),
+        async function allPages(table: "billing_documents" | "billing_document_bookings", columns: string) {
+          const rows: any[] = [];
+          for (let offset = 0; offset < 20000; offset += 1000) {
+            const query = supabase.from(table).select(columns);
+            const ordered = table === "billing_documents"
+              ? query.order("id", { ascending: true })
+              : query.order("document_id", { ascending: true }).order("booking_id", { ascending: true });
+            const { data, error } = await ordered.range(offset, offset + 999);
+            if (error) throw error;
+            rows.push(...(data || []));
+            if ((data || []).length < 1000) return rows;
+          }
+          throw new Error("Too many billing records to export safely. Contact support.");
+        }
+        const [documentData, linkData] = await Promise.all([
+          allPages("billing_documents", "id,document_type,document_number,status,payment_status,issue_date,total_amount,sent_at,paid_at,document_snapshot,supersedes_document_id"),
+          allPages("billing_document_bookings", "document_id,booking_id,line_position,line_amount,booking_snapshot"),
         ]);
-
-        if (documentError) throw documentError;
-        if (linkError) throw linkError;
-        if (bookingError) throw bookingError;
-
-        setDocuments((documentData || []) as BillingDocument[]);
-        setLinks((linkData || []) as DocumentBooking[]);
-        setPaidBookings((bookingData || []) as Booking[]);
+        setDocuments(documentData as BillingDocument[]);
+        setLinks(linkData as DocumentBooking[]);
       } catch (err) {
         setError(
           err instanceof Error
@@ -172,6 +155,7 @@ export default function BillingPage() {
 
   const visibleDocuments = useMemo(() => {
     if (filter === "receipts-needed") return [];
+    if (filter === "history") return documents.filter(doc => ["void", "superseded"].includes(doc.status));
 
     if (filter === "created") {
       return activeDocuments.filter((doc) => doc.status === "created");
@@ -219,13 +203,42 @@ export default function BillingPage() {
   function documentUrl(document: BillingDocument) {
     const ids = bookingIdsByDocument.get(document.id) || [];
 
-    return `/receipt-multi?ids=${encodeURIComponent(
-      ids.join(",")
-    )}&type=${document.document_type}`;
+    return `/receipt-multi?document_id=${encodeURIComponent(document.id)}&type=${document.document_type}`;
   }
 
   function money(value: number | string | null | undefined) {
     return `£${Number(value || 0).toFixed(2)}`;
+  }
+  function downloadRegister() {
+    const cell = (value: unknown) => {
+      const raw = String(value ?? "");
+      const safe = /^[=+@\-\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
+    const rows = [["Document", "Type", "Status", "Payment", "Date", "Customer", "Journey date", "From", "To", "Journey amount", "Document total", "Booking ID", "Replaces ID"]];
+    for (const doc of documents) {
+      const journeys = links.filter(line => line.document_id === doc.id);
+      for (const line of journeys.length ? journeys : [null]) {
+        const snapshot = line?.booking_snapshot;
+        rows.push([doc.document_number, doc.document_type, doc.status, doc.payment_status, doc.issue_date,
+          doc.document_snapshot?.bill_to_name || snapshot?.account_name || snapshot?.passenger_name || "",
+          snapshot?.pickup_datetime || "", snapshot?.pickup_address || "", snapshot?.dropoff_address || "",
+          line ? String(line.line_amount) : "", String(doc.total_amount), line?.booking_id || "", doc.supersedes_document_id || ""]);
+      }
+    }
+    const blob = new Blob(["\uFEFF" + rows.map(row => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a"); anchor.href = url;
+    anchor.download = `my-way-cars-invoice-register-${new Date().toISOString().slice(0, 10)}.csv`;
+    anchor.click(); URL.revokeObjectURL(url);
+  }
+  async function discardDraft(id: string) {
+    if (!window.confirm("Discard this draft? Its journeys can then be invoiced again.")) return;
+    setBusy(id);
+    const { error: discardError } = await supabase.rpc("discard_billing_draft", { requested_document_id: id });
+    if (discardError) setError(discardError.message);
+    else setDocuments(current => current.map(doc => doc.id === id ? { ...doc, status: "void" } : doc));
+    setBusy("");
   }
 
   if (loading) {
@@ -249,6 +262,7 @@ export default function BillingPage() {
           >
             Back to dashboard
           </Link>
+          <button onClick={downloadRegister} disabled={Boolean(error)} className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">Download invoice register CSV</button>
         </div>
 
         {error ? (
@@ -312,6 +326,8 @@ export default function BillingPage() {
           >
             All documents
           </button>
+          <button onClick={() => setFilter("history")} className={`rounded-xl px-4 py-2 text-sm font-medium ${filter === "history" ? "bg-slate-900 text-white" : "bg-white text-slate-800"}`}>Corrected / discarded history</button>
+          <input aria-label="Search invoice number or customer" placeholder="Search number or customer" value={search} onChange={e => setSearch(e.target.value)} className="rounded-xl border bg-white px-3 py-2 text-sm" />
         </div>
 
         {filter === "receipts-needed" ? (
@@ -394,8 +410,14 @@ export default function BillingPage() {
               </p>
             ) : (
               <div className="mt-4 space-y-3">
-                {visibleDocuments.map((document) => {
+                {visibleDocuments.filter(document => {
+                  const first = links.find(line => line.document_id === document.id)?.booking_snapshot;
+                  return `${document.document_number} ${document.document_snapshot?.bill_to_name || first?.account_name || first?.passenger_name || ""}`.toLowerCase().includes(search.toLowerCase());
+                }).map((document) => {
                   const ids = bookingIdsByDocument.get(document.id) || [];
+                  const journeys = links.filter(line => line.document_id === document.id).sort((a,b) => a.line_position - b.line_position);
+                  const first = journeys[0]?.booking_snapshot;
+                  const customerName = document.document_snapshot?.bill_to_name || first?.account_name || first?.passenger_name || "Customer";
 
                   return (
                     <div
@@ -407,6 +429,7 @@ export default function BillingPage() {
                           <div className="text-lg font-bold">
                             {document.document_number}
                           </div>
+                          <div className="font-medium">{customerName}</div>
 
                           <div className="mt-1 text-sm text-slate-600">
                             {document.document_type === "invoice"
@@ -422,7 +445,7 @@ export default function BillingPage() {
                             <span className="rounded-full bg-slate-100 px-3 py-1">
                               {document.status === "sent"
                                 ? "Sent"
-                                : "Created"}
+                                : document.status === "superseded" ? "Superseded — do not pay" : document.status === "void" ? "Voided — do not pay" : "Created, not marked sent"}
                             </span>
 
                             {document.document_type === "invoice" ? (
@@ -450,6 +473,11 @@ export default function BillingPage() {
                           <div className="mt-3 text-lg font-semibold">
                             {money(document.total_amount)}
                           </div>
+                          <ul className="mt-2 list-inside list-disc text-sm text-slate-600">{journeys.map(line => <li key={line.booking_id}>{line.booking_snapshot?.pickup_datetime ? new Date(line.booking_snapshot.pickup_datetime).toLocaleString("en-GB") : "Date unavailable"} · {line.booking_snapshot?.pickup_address || "Pickup unavailable"} to {line.booking_snapshot?.dropoff_address || "Destination unavailable"} · {money(line.line_amount)}</li>)}</ul>
+                          {document.supersedes_document_id && <p className="mt-2 text-sm">Replaces <Link href={`/receipt-multi?document_id=${document.supersedes_document_id}&type=invoice`} className="text-blue-700 underline">earlier invoice</Link>.</p>}
+                          {document.status === "superseded" && <p className="mt-2 text-sm">Replacement invoices: {documents.filter(next => next.supersedes_document_id === document.id).map(next => <Link key={next.id} href={documentUrl(next)} className="mr-2 text-blue-700 underline">{next.document_number}</Link>)}</p>}
+                          {document.status === "sent" && document.document_type === "invoice" && document.payment_status === "unpaid" && ids.length > 1 && <Link href={`/billing/split?id=${document.id}`} className="mt-2 inline-block text-blue-700 underline">Split or rearrange journeys</Link>}
+                          {document.status === "created" && <button disabled={busy === document.id} onClick={() => void discardDraft(document.id)} className="ml-3 text-red-700 underline disabled:opacity-50">Discard draft</button>}
                         </div>
 
                         {ids.length > 0 ? (

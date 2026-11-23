@@ -18,6 +18,7 @@ function MultiReceiptContent() {
   const searchParams = useSearchParams();
 
   const idsParam = searchParams.get("ids") || "";
+  const documentIdParam = searchParams.get("document_id");
   const type = searchParams.get("type") || "invoice";
 
 const showPassengers =
@@ -36,6 +37,40 @@ const [summaryReference] = useState(() => `BOOK-${Date.now()}`);
 
 useEffect(() => {
   async function load() {
+    if (documentIdParam) {
+      const { data: document, error } = await supabase
+        .from("billing_documents")
+        .select("id, document_type, document_number, issue_date, status, payment_status, total_amount, sent_at, paid_at, payment_method, document_snapshot")
+        .eq("id", documentIdParam)
+        .single();
+      if (error || !document || document.document_type !== type) {
+        setDocumentError(error?.message || "Invoice or receipt not found.");
+        return;
+      }
+      const { data: lines, error: linesError } = await supabase
+        .from("billing_document_bookings")
+        .select("booking_id, line_position, booking_snapshot")
+        .eq("document_id", documentIdParam)
+        .order("line_position", { ascending: true });
+      if (linesError || !lines?.length) {
+        setDocumentError(linesError?.message || "No saved journeys on this document.");
+        return;
+      }
+      const snapshots = lines.map((line: any) => line.booking_snapshot).filter(Boolean);
+      if (snapshots.length !== lines.length) {
+        setDocumentError("A saved journey snapshot is missing. Contact support before reissuing.");
+        return;
+      }
+      const header = document.document_snapshot as any;
+      setBookings(snapshots);
+      setBusinessName(header?.business_name || await loadBusinessName(supabase, "Your operator"));
+      setAccount(header?.bill_to_name || header?.bill_to_address ? {
+        account_name: header.bill_to_name, address: header.bill_to_address,
+      } : null);
+      setCustomer(null);
+      setBillingDocument({ ...document, document_id: document.id, document_status: document.status });
+      return;
+    }
     const ids = idsParam
       .split(",")
       .map((x) => x.trim())
@@ -158,6 +193,7 @@ useEffect(() => {
           ...storedDocument,
           document_id: storedDocument.id,
           document_status: storedDocument.status,
+          was_created: documentData.was_created,
         });
 
         return;
@@ -167,6 +203,7 @@ useEffect(() => {
         ...storedDocument,
         document_id: storedDocument.id,
         document_status: storedDocument.status,
+        was_created: documentData.was_created,
       });
     }
     const firstPassenger =
@@ -205,11 +242,7 @@ setCustomer(customerData || null);
   }
 
   load();
-}, [idsParam, type]);
-
-if (bookings.length === 0) {
-  return <div className="p-6">Loading...</div>;
-}
+}, [idsParam, type, documentIdParam]);
 
 const isReceipt = type === "receipt";
 const isSummary = type === "summary";
@@ -228,9 +261,12 @@ if (!isSummary && documentError) {
 if (!isSummary && !billingDocument) {
   return <div className="p-6">Loading document...</div>;
 }
+if (bookings.length === 0) {
+  return <div className="p-6">Loading journeys...</div>;
+}
 
 async function markDocumentSent() {
-  if (!billingDocument?.document_id || updatingDocument) return;
+  if (!billingDocument?.document_id || updatingDocument || billingDocument.document_status !== "created") return;
 
   const ok = window.confirm(
     `Mark this ${isReceipt ? "receipt" : "invoice"} as sent?`
@@ -309,7 +345,7 @@ async function markDocumentSent() {
 }
 
 async function markDocumentPaid() {
-  if (!billingDocument?.document_id || updatingDocument) return;
+  if (!billingDocument?.document_id || updatingDocument || billingDocument.document_status !== "sent") return;
 
   const ok = window.confirm(
     "Mark this invoice and its linked booking(s) as paid?"
@@ -416,6 +452,16 @@ const isMyWayCars = isMyWayCarsBusiness(businessName);
         <h2 className="mb-4 text-3xl font-semibold">
           {isReceipt ? "Receipt" : isSummary ? "Booking Summary" : "Invoice"}
         </h2>
+        {!isSummary && billingDocument.was_created === false && billingDocument.document_status === "sent" && (
+          <div className="mb-4 rounded border border-amber-400 bg-amber-50 p-3 font-semibold text-amber-900 print:hidden">
+            Already issued: this is the existing {isReceipt ? "receipt" : "invoice"} {billingDocument.document_number}. No new document was created.
+          </div>
+        )}
+        {!isSummary && ["void", "superseded"].includes(billingDocument.document_status) && (
+          <div className="mb-4 border-4 border-red-600 p-3 text-center text-xl font-bold text-red-800">
+            {billingDocument.document_status === "superseded" ? "SUPERSEDED — DO NOT PAY" : "VOID — DO NOT PAY"}
+          </div>
+        )}
 
         <div className="mb-3">
           <div>
@@ -441,7 +487,11 @@ const isMyWayCars = isMyWayCarsBusiness(businessName);
               >
                 {billingDocument.document_status === "sent"
                   ? "Sent"
-                  : "Created"}
+                  : billingDocument.document_status === "superseded"
+                    ? "Superseded — do not pay"
+                    : billingDocument.document_status === "void"
+                      ? "Voided — do not pay"
+                      : "Created — not marked as sent"}
               </span>
 
               {billingDocument.sent_at ? (
@@ -633,6 +683,7 @@ const isMyWayCars = isMyWayCarsBusiness(businessName);
         <div className="flex gap-3 print:hidden">
           {!isSummary &&
           !isReceipt &&
+          billingDocument.document_status === "sent" &&
           billingDocument.payment_status !== "paid" ? (
             <button
               onClick={markDocumentPaid}
@@ -642,7 +693,7 @@ const isMyWayCars = isMyWayCarsBusiness(businessName);
               {updatingDocument ? "Saving..." : "Mark as Paid"}
             </button>
           ) : null}
-          {!isSummary && billingDocument.document_status !== "sent" ? (
+          {!isSummary && billingDocument.document_status === "created" ? (
             <button
               onClick={markDocumentSent}
               disabled={updatingDocument}
@@ -671,6 +722,7 @@ export default function MultiReceiptPage() {
         <Link href="/dashboard" className="font-semibold text-blue-700 underline">
           Back to dashboard
         </Link>
+        <Link href="/billing" className="ml-5 font-semibold text-blue-700 underline">Invoice register</Link>
       </nav>
       <Suspense fallback={<div className="p-6">Loading...</div>}>
         <MultiReceiptContent />
