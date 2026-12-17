@@ -320,7 +320,7 @@ notes: notes.trim() || null,
   return_datetime: hasReturn
     ? isoFromDateTime(returnDate, returnTime)
     : null,
-return_flight_number: returnFlightNumber.trim() || null,
+return_flight_number: createReturn ? null : returnFlightNumber.trim() || null,
   return_notes: hasReturn ? returnNotes.trim() || null : null,
   ...(createReturn ? { return_group_id: groupId } : {}),
   ...(driverChanged

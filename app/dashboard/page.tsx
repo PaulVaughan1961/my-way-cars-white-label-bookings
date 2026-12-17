@@ -1597,7 +1597,7 @@ function toggleBookingSelection(id: string) {
       `FROM\n${displayOrDash(pickup)}`,
       via ? `VIA\n${via}` : "",
       `TO\n${displayOrDash(dropoff)}`,
-      booking.return_flight_number ? `FLIGHT\n${booking.return_flight_number}` : "",
+      booking.return_flight_number && /(?:airport|heathrow|gatwick|stansted|luton|\b(?:LHR|LGW|STN|LTN|LCY|BHX|BRS|SOU)\b)/i.test(booking.pickup_address ?? "") ? `FLIGHT\n${booking.return_flight_number}` : "",
       passengers === null ? "" : `PASSENGERS\n${passengers}`,
       bagsLarge === null && bagsSmall === null
         ? ""
@@ -1813,7 +1813,7 @@ function toggleBookingSelection(id: string) {
   </button>
 ) : null}
 
-{booking.return_flight_number ? (
+{booking.return_flight_number && /(?:airport|heathrow|gatwick|stansted|luton|\b(?:LHR|LGW|STN|LTN|LCY|BHX|BRS|SOU)\b)/i.test(booking.pickup_address ?? "") ? (
   <div className="mt-1 inline-block rounded-full bg-sky-100 px-2 py-1 text-xs font-semibold text-sky-700">
     Flight: {booking.return_flight_number}
   </div>
