@@ -117,6 +117,8 @@ const [returnTime, setReturnTime] = useState("");
 const [returnNotes, setReturnNotes] = useState("");
 const [returnFlightNumber, setReturnFlightNumber] = useState("");
 const [reverseReturn, setReverseReturn] = useState(true);
+const [returnPickupAddress, setReturnPickupAddress] = useState('');
+const [returnDropoffAddress, setReturnDropoffAddress] = useState('');
 
 
   const [passengerName, setPassengerName] = useState("");
@@ -270,6 +272,10 @@ const { data: driverData, error: driverError } = await supabase
         new Date(isoFromDateTime(pickupDate, pickupTime)).getTime()) {
         throw new Error("The return journey must be after the outward journey.");
       }
+      if (hasReturn && !reverseReturn &&
+        (!returnPickupAddress.trim() || !returnDropoffAddress.trim())) {
+        throw new Error("Enter both addresses for the return journey.");
+      }
       const createReturn = hasReturn && !returnGroupId;
       const groupId = createReturn ? crypto.randomUUID() : returnGroupId;
 const fareValue =
@@ -338,8 +344,8 @@ return_flight_number: returnFlightNumber.trim() || null,
         const { error: returnError } = await supabase.from("bookings").insert({
           passenger_name: passengerName.trim(),
           passenger_phone: passengerPhone.trim(),
-          pickup_address: reverseReturn ? dropoffAddress.trim() : pickupAddress.trim(),
-          dropoff_address: reverseReturn ? pickupAddress.trim() : dropoffAddress.trim(),
+          pickup_address: reverseReturn ? dropoffAddress.trim() : returnPickupAddress.trim(),
+          dropoff_address: reverseReturn ? pickupAddress.trim() : returnDropoffAddress.trim(),
           pickup_datetime: isoFromDateTime(returnDate, returnTime),
           distance_miles: distanceValue,
           fare: fareValue,
@@ -726,6 +732,36 @@ router.push(`/dashboard?focus=${id}`);
 
   {hasReturn && (
     <div className="mt-3 space-y-3">
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <input
+          type="checkbox"
+          checked={reverseReturn}
+          onChange={(e) => setReverseReturn(e.target.checked)}
+        />
+        Return journey is the opposite of outward journey
+      </label>
+      {!reverseReturn && (
+        <>
+          <div>
+            <label className="text-sm font-medium">Return pickup address</label>
+            <input
+              className="mt-1 w-full rounded-xl border border-gray-200 bg-white p-3"
+              value={returnPickupAddress}
+              onChange={(e) => setReturnPickupAddress(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="text-sm font-medium">Return destination address</label>
+            <input
+              className="mt-1 w-full rounded-xl border border-gray-200 bg-white p-3"
+              value={returnDropoffAddress}
+              onChange={(e) => setReturnDropoffAddress(e.target.value)}
+              required
+            />
+          </div>
+        </>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="text-sm font-medium">Return date</label>
