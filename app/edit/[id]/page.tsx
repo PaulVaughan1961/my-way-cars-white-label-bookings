@@ -785,6 +785,14 @@ router.push(`/dashboard?focus=${id}`);
       </div>
 
       <div>
+        <label className="text-sm font-medium">Return flight number (if applicable)</label>
+        <input
+          type="text"
+          className="mt-1 mb-3 w-full rounded-xl border border-gray-200 bg-white p-3"
+          value={returnFlightNumber}
+          onChange={(e) => setReturnFlightNumber(e.target.value)}
+          placeholder="e.g. BA123"
+        />
         <label className="text-sm font-medium">Driver notes (return)</label>
         <textarea
           className="mt-1 w-full rounded-xl border border-gray-200 bg-white p-3 outline-none focus:ring-2 focus:ring-gray-200"
