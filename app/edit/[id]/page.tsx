@@ -143,6 +143,7 @@ const [reverseReturn, setReverseReturn] = useState(true);
   const [status, setStatus] = useState("Scheduled");
   const [paymentStatus, setPaymentStatus] = useState("Unpaid");
   const [isLinkedBooking, setIsLinkedBooking] = useState(false);
+  const [returnGroupId, setReturnGroupId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -214,6 +215,7 @@ const { data: driverData, error: driverError } = await supabase
         setStatus((row.status ?? "Scheduled").toString());
         setPaymentStatus((row.payment_status ?? "Unpaid").toString());
         setIsLinkedBooking(Boolean(row.return_group_id));
+        setReturnGroupId(row.return_group_id ?? null);
         setHasReturn(!!row.return_datetime);
         setReturnDate(localDateFromIso(row.return_datetime));
         setReturnTime(localTimeFromIso(row.return_datetime));
@@ -261,6 +263,15 @@ const { data: driverData, error: driverError } = await supabase
     setErrorMessage("");
 
     try {
+      if (hasReturn && (!returnDate || !returnTime)) {
+        throw new Error("Enter a date and time for the return journey.");
+      }
+      if (hasReturn && new Date(isoFromDateTime(returnDate, returnTime)).getTime() <=
+        new Date(isoFromDateTime(pickupDate, pickupTime)).getTime()) {
+        throw new Error("The return journey must be after the outward journey.");
+      }
+      const createReturn = hasReturn && !returnGroupId;
+      const groupId = createReturn ? crypto.randomUUID() : returnGroupId;
 const fareValue =
   estFare.trim().length > 0
     ? Number(estFare.replace(/[^\d.]/g, ""))
@@ -305,6 +316,7 @@ notes: notes.trim() || null,
     : null,
 return_flight_number: returnFlightNumber.trim() || null,
   return_notes: hasReturn ? returnNotes.trim() || null : null,
+  ...(createReturn ? { return_group_id: groupId } : {}),
   ...(driverChanged
     ? {
         driver_assignment_status: null,
@@ -321,6 +333,44 @@ return_flight_number: returnFlightNumber.trim() || null,
         .eq("id", id);
  
       if (error) throw error;
+
+      if (createReturn) {
+        const { error: returnError } = await supabase.from("bookings").insert({
+          passenger_name: passengerName.trim(),
+          passenger_phone: passengerPhone.trim(),
+          pickup_address: reverseReturn ? dropoffAddress.trim() : pickupAddress.trim(),
+          dropoff_address: reverseReturn ? pickupAddress.trim() : dropoffAddress.trim(),
+          pickup_datetime: isoFromDateTime(returnDate, returnTime),
+          distance_miles: distanceValue,
+          fare: fareValue,
+          payment_status: "Unpaid",
+          status: "Scheduled",
+          notes: returnNotes.trim() || null,
+          passengers: pax === "" ? 1 : Number(pax),
+          bags_large: bagsLarge,
+          bags_small: bagsSmall,
+          local_authority: localAuthority.trim() || null,
+          booking_type: bookingType.trim() || null,
+          return_flight_number: returnFlightNumber.trim() || null,
+          return_group_id: groupId,
+        } as never);
+
+        if (returnError) {
+          const { error: rollbackError } = await supabase.from("bookings")
+            .update({
+              return_group_id: null,
+              return_datetime: null,
+              return_notes: null,
+              return_flight_number: null
+            } as never)
+            .eq("id", id);
+          if (rollbackError) {
+            throw new Error(`Return was not saved: ${returnError.message}. The outward booking also needs its return link corrected: ${rollbackError.message}`);
+          }
+          throw new Error(`The outward booking was saved, but the return was not: ${returnError.message}`);
+        }
+        setReturnGroupId(groupId);
+      }
 
 router.push(`/dashboard?focus=${id}`);
 
